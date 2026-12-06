@@ -1,0 +1,60 @@
+# systemd unit for Concierge Instinct (service name "concierge", kept from the first version).
+# Lives next to the front-desk bot's "frontdesk-bot" unit on the same server and does not touch it.
+#
+# Layout:
+#   code      /opt/concierge            owned by ubuntu (who deploys), readable by group concierge
+#   venv      /opt/concierge/.venv
+#   settings  /opt/concierge/.env       owned by concierge, chmod 600: no other account on the server can read it
+#   runs as   concierge                     a system user with no login, no sudo and no home directory access
+#   listens   127.0.0.1:8010            (front-desk bot: 127.0.0.1:8000). Caddy proxies concierge.example.com here.
+#
+# Install or update the unit:
+#   sudo cp /opt/concierge/deploy/concierge.service /etc/systemd/system/concierge.service
+#   sudo systemctl daemon-reload && sudo systemctl restart concierge
+#   journalctl -u concierge -f                 # live logs (JSON lines)
+# Admin scripts must run as the service user, because only it can read .env:
+#   cd /opt/concierge && sudo -u concierge .venv/bin/python scripts/tenants.py list
+#
+# --no-access-log: uvicorn's access log prints full URLs, and Meta's webhook verify
+# call carries WA_VERIFY_TOKEN in the query string. Our own JSON log events
+# (wa_webhook_verified, wa_inbound_md, ...) already record what we need.
+
+[Unit]
+Description=Concierge Instinct (concierge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=concierge
+Group=concierge
+WorkingDirectory=/opt/concierge
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/concierge/.venv/bin/uvicorn concierge.main:app --host 127.0.0.1 --port 8010 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log
+Restart=always
+RestartSec=5
+
+# --- confinement: the service can read its own folder and talk to the network, nothing else ---
+NoNewPrivileges=true
+ProtectSystem=strict
+# /home (the front-desk bot's code and secrets), /root and /run/user do not exist for this process
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

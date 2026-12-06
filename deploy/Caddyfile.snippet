@@ -1,0 +1,8 @@
+# ADD this block to the END of /etc/caddy/Caddyfile.
+# Never replace or edit the existing blocks (it.example.com, host.example.net).
+# Exact commands are in the deployment guide step 5: back up, append, validate, then RELOAD (not restart).
+
+concierge.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8010
+}
