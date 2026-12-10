@@ -22,6 +22,7 @@ from concierge.platform.logging_setup import log_event
 from concierge.platform.timeutil import Clock, as_utc
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+FETCH_MAX_BYTES = 5_000_000  # most one attachment response may be (JSON with the file as base64); beyond it we stop reading
 SELECT_FIELDS = ",".join([
     "id", "internetMessageId", "conversationId", "subject", "from", "toRecipients",
     "receivedDateTime", "webLink", "hasAttachments", "importance", "isRead", "bodyPreview",
@@ -65,6 +66,27 @@ class ReplyContext:
     cc: list[Person] = field(default_factory=list)
 
 
+@dataclass
+class Attachment:
+    """A file on an email (never an inline picture). `content_b64` is filled only when the file is fetched to be sent."""
+    attachment_id: str
+    name: str
+    content_type: str
+    size: int
+    content_b64: str = field(default="", repr=False)  # MEMORY ONLY - never store or log
+
+
+def attachments_from_graph(items) -> list[Attachment]:
+    out = []
+    for a in items or []:
+        if a.get("isInline") or a.get("@odata.type") != "#microsoft.graph.fileAttachment":
+            continue  # signatures' pictures, and attached emails / cloud links, are not offered
+            # (Graph returns @odata.type on every item, also with $select: checked live 7 Dec)
+        out.append(Attachment(a["id"], a.get("name") or "attachment", a.get("contentType") or "application/octet-stream",
+                              int(a.get("size") or 0), a.get("contentBytes") or ""))
+    return out
+
+
 def _people(items) -> list[Person]:
     out = []
     for r in items or []:
@@ -80,6 +102,10 @@ def reply_context_from_graph(item: dict) -> ReplyContext:
     return ReplyContext(graph_id=item["id"], subject=item.get("subject") or "", sender=sender[0],
                         reply_to=_people(item.get("replyTo")), to=_people(item.get("toRecipients")),
                         cc=_people(item.get("ccRecipients")))
+
+
+def _recipients(people: list[Person]) -> list[dict]:
+    return [{"emailAddress": {"address": p.address, **({"name": p.name} if p.name else {})}} for p in people]
 
 
 class MailboxError(Exception):
@@ -109,6 +135,20 @@ class Mailbox(Protocol):
     async def send_reply(self, graph_id: str, html: str, to: list[Person], cc: list[Person]) -> None:
         """Send a reply to that email from the MD's mailbox, to exactly these recipients.
         The original is quoted below `html`. Raises MailboxError if Graph did not accept it."""
+        ...
+
+    async def send_new(self, subject: str, html: str, to: list[Person], cc: list[Person],
+                       attachments: list[Attachment] | None = None) -> None:
+        """Send a NEW email from the mailbox to exactly these recipients; a copy goes to Sent Items.
+        Raises MailboxError if Graph did not accept it."""
+        ...
+
+    async def list_attachments(self, graph_id: str) -> list[Attachment]:
+        """The files attached to one email: names, types and sizes, no content."""
+        ...
+
+    async def get_attachment(self, graph_id: str, attachment_id: str) -> Attachment:
+        """One attached file WITH its content (base64), to be sent on. Never stored."""
         ...
 
 
@@ -220,11 +260,68 @@ class GraphMailbox:
         Sending is NOT retried on network errors or 5xx: Graph may have accepted the mail already,
         and a second attempt could send it twice. Only 401 (token refresh) and 429 (not accepted) retry."""
         url = f"{GRAPH_BASE}/users/{self.mailbox}/messages/{graph_id}/reply"
+        payload = {"comment": html, "message": {"toRecipients": _recipients(to), "ccRecipients": _recipients(cc)}}
+        await self._post_send(url, payload)
+        log_event("graph_reply_sent", to=len(to), cc=len(cc))
 
-        def recipients(people: list[Person]) -> list[dict]:
-            return [{"emailAddress": {"address": p.address, **({"name": p.name} if p.name else {})}} for p in people]
+    async def send_new(self, subject: str, html: str, to: list[Person], cc: list[Person],
+                       attachments: list[Attachment] | None = None) -> None:
+        """POST /sendMail: a new email to exactly the confirmed recipients, saved in Sent Items.
+        Same permission (Mail.Send) and the same no-retry rule as send_reply. Attachments travel inside
+        the request, so together they must stay under Graph's 4 MB request limit (drafts.py caps them)."""
+        url = f"{GRAPH_BASE}/users/{self.mailbox}/sendMail"
+        message = {"subject": subject, "body": {"contentType": "HTML", "content": html},
+                   "toRecipients": _recipients(to), "ccRecipients": _recipients(cc)}
+        if attachments:
+            message["attachments"] = [{"@odata.type": "#microsoft.graph.fileAttachment", "name": a.name,
+                                       "contentType": a.content_type, "contentBytes": a.content_b64} for a in attachments]
+        await self._post_send(url, {"message": message, "saveToSentItems": True})
+        log_event("graph_new_sent", to=len(to), cc=len(cc), attachments=len(attachments or []))
 
-        payload = {"comment": html, "message": {"toRecipients": recipients(to), "ccRecipients": recipients(cc)}}
+    async def list_attachments(self, graph_id: str) -> list[Attachment]:
+        url = f"{GRAPH_BASE}/users/{self.mailbox}/messages/{graph_id}/attachments"
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            data = await self._get(http, url, {"$select": "id,name,contentType,size,isInline"})
+        return attachments_from_graph(data.get("value"))
+
+    async def get_attachment(self, graph_id: str, attachment_id: str) -> Attachment:
+        """Read as a stream and stop at FETCH_MAX_BYTES: the size Graph reported is not trusted to
+        decide how much this process loads into memory."""
+        url = f"{GRAPH_BASE}/users/{self.mailbox}/messages/{graph_id}/attachments/{attachment_id}"
+        raw = b""
+        async with httpx.AsyncClient(timeout=max(self.timeout, 60.0)) as http:
+            for refreshed in (False, True):
+                try:
+                    token = await self.tokens.get_token(force_refresh=refreshed)
+                except GraphAuthError as exc:
+                    raise MailboxError(f"Microsoft sign-in failed: {exc}") from exc
+                try:
+                    async with http.stream("GET", url, headers={"Authorization": f"Bearer {token}"}) as resp:
+                        if resp.status_code == 401 and not refreshed:
+                            continue
+                        if resp.status_code != 200:
+                            raise MailboxError(f"Graph returned HTTP {resp.status_code} for the attachment",
+                                               http_status=resp.status_code)
+                        chunks, total = [], 0
+                        async for chunk in resp.aiter_bytes():
+                            total += len(chunk)
+                            if total > FETCH_MAX_BYTES:
+                                raise MailboxError("the attachment is larger than this service will load")
+                            chunks.append(chunk)
+                        raw = b"".join(chunks)
+                        break
+                except httpx.HTTPError as exc:
+                    raise MailboxError("network error reading the attachment") from exc
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise MailboxError("the attachment could not be read") from exc
+        found = attachments_from_graph([data])
+        if not found or not found[0].content_b64:
+            raise MailboxError("that attachment has no file content")
+        return found[0]
+
+    async def _post_send(self, url: str, payload: dict) -> None:
         refreshed = False
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             for attempt in range(1, 4):
@@ -238,7 +335,6 @@ class GraphMailbox:
                     log_event("graph_send_network_error", level="error", error=type(exc).__name__)
                     raise MailboxError("network error while sending; it may or may not have gone out") from exc
                 if resp.status_code in (200, 202):
-                    log_event("graph_reply_sent", to=len(to), cc=len(cc))
                     return
                 if resp.status_code == 401 and not refreshed:
                     refreshed = True
@@ -249,9 +345,9 @@ class GraphMailbox:
                     await asyncio.sleep(wait)
                     continue
                 if resp.status_code == 403:
-                    log_event("graph_send_denied", level="critical", hint="The app needs the Mail.Send application permission")
-                raise MailboxError(f"Graph returned HTTP {resp.status_code} for the reply", http_status=resp.status_code)
-        raise MailboxError("Graph did not accept the reply after retries")
+                    log_event("graph_send_denied", level="critical", hint="The app needs the Mail.Send permission")
+                raise MailboxError(f"Graph returned HTTP {resp.status_code} for the send", http_status=resp.status_code)
+        raise MailboxError("Graph did not accept the email after retries")
 
 
 class FakeMailbox:
@@ -265,6 +361,7 @@ class FakeMailbox:
         self.calls: list[tuple] = []  # what was asked of the mailbox (tests check this)
         self.fail_next: MailboxError | None = None
         self.sent_replies: list[dict] = []  # what send_reply was asked to send
+        self.sent_new: list[dict] = []  # what send_new was asked to send
         self.fail_send: MailboxError | None = None
 
     def _all(self) -> list[EmailMeta]:
@@ -305,3 +402,32 @@ class FakeMailbox:
             raise err
         self.sent_replies.append({"graph_id": graph_id, "html": html, "to": [p.address for p in to],
                                   "cc": [p.address for p in cc]})
+
+    async def send_new(self, subject: str, html: str, to: list[Person], cc: list[Person],
+                       attachments: list[Attachment] | None = None) -> None:
+        self.calls.append(("send_new", subject))
+        if self.fail_send is not None:
+            err, self.fail_send = self.fail_send, None
+            raise err
+        sent = {"subject": subject, "html": html, "to": [p.address for p in to], "cc": [p.address for p in cc]}
+        if attachments:
+            sent["attachments"] = [(a.name, a.content_b64) for a in attachments]
+        self.sent_new.append(sent)
+
+    def _item(self, graph_id: str) -> dict:
+        for item in self.items:
+            if item["id"] == graph_id:
+                return item
+        raise MailboxError("not found", http_status=404)
+
+    async def list_attachments(self, graph_id: str) -> list[Attachment]:
+        self.calls.append(("list_attachments", graph_id))
+        return [Attachment(a.attachment_id, a.name, a.content_type, a.size)
+                for a in attachments_from_graph(self._item(graph_id).get("attachments"))]
+
+    async def get_attachment(self, graph_id: str, attachment_id: str) -> Attachment:
+        self.calls.append(("get_attachment", graph_id, attachment_id))
+        for a in attachments_from_graph(self._item(graph_id).get("attachments")):
+            if a.attachment_id == attachment_id:
+                return a
+        raise MailboxError("not found", http_status=404)

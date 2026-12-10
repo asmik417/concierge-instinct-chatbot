@@ -53,8 +53,9 @@ FAKE_EMAILS = Path(__file__).resolve().parent.parent.parent / "tests" / "fixture
 # Settings a client may override. Everything else (secrets, limits, infrastructure) is platform-wide.
 OVERRIDABLE = {
     "timezone", "default_lookback", "max_important_messages", "internal_domains", "reply_signature",
-    "inbox_watch_enabled", "watches_enabled", "alerts_whatsapp", "templates_enabled",
+    "inbox_watch_enabled", "watches_enabled", "new_email_enabled", "email_templates_enabled", "email_attachments_enabled", "alerts_whatsapp", "templates_enabled",
     "alert_daily_cap", "alert_quiet_start", "alert_quiet_end",
+    "services", "lesson_words_per_day",
 }
 
 

@@ -438,3 +438,51 @@ async def test_admin_lock_stops_a_shared_access_account_and_its_inbox_check(worl
     await world["whatsapp"]("ping", "919811100077")
     await world["whatsapp"]("what should I read today?", "919811100077")
     assert "locked" not in json.dumps(world["sent"]()[-1])
+
+
+async def test_org_set_switches_a_service_for_the_company_and_its_people(world):
+    from concierge.platform.db import ORGS, TENANTS
+    from concierge.tenants.registry import tenant_settings
+    from scripts import tenants as tenants_script
+    base, raw = world["platform"].settings, world["raw"]
+    before = await invited(world)
+    assert tenant_settings(base, before).new_email_enabled is False  # off until the company is given it
+
+    assert await tenants_script.org_set_value(raw, base, "acme", "new_email_enabled", "true") == 1
+    assert (await raw[ORGS].find_one({"slug": "acme"}))["settings"] == {"new_email_enabled": True}
+    assert tenant_settings(base, await raw[TENANTS].find_one({"slug": before["slug"]})).new_email_enabled is True
+    later = await invited(world, RAVI, RAVI_WA, "Ravi K")  # a new invite starts with the company's services
+    assert tenant_settings(base, later).new_email_enabled is True
+
+    for org, key, value in (("nosuchorg", "new_email_enabled", "true"), ("acme", "wa_access_token", "x"),
+                            ("acme", "new_email_enabled", "maybe")):
+        with pytest.raises(Exception):
+            await tenants_script.org_set_value(raw, base, org, key, value)
+
+
+async def test_company_templates_reach_every_account_and_new_invites(world):
+    from concierge.platform.db import EMAIL_TEMPLATES, ORGS
+    from scripts import tenants as tenants_script
+    raw = world["raw"]
+    asha = await invited(world)
+    mine = ScopedDB(raw, asha["_id"])[EMAIL_TEMPLATES]
+    await mine.insert_one({"key": "quote", "name": "Quote", "subject": "My own", "body": "mine", "shared": False})
+
+    assert await tenants_script.org_template_add(raw, "acme", "Renewal Reminder", "Renewal of {policy number}", "Dear {client name},") == 1
+    assert await tenants_script.org_template_add(raw, "acme", "Quote", "Company quote", "company text") == 1
+    assert [t["key"] for t in (await raw[ORGS].find_one({"slug": "acme"}))["templates"]] == ["quote", "renewal reminder"]
+    rows = {t["key"]: t async for t in mine.find({})}
+    assert rows["renewal reminder"]["shared"] is True and rows["renewal reminder"]["subject"] == "Renewal of {policy number}"
+    assert rows["quote"]["shared"] is False and rows["quote"]["subject"] == "My own"  # her own template keeps its name
+
+    ravi = await invited(world, RAVI, RAVI_WA, "Ravi K")  # a new person starts with the company's templates
+    theirs = ScopedDB(raw, ravi["_id"])[EMAIL_TEMPLATES]
+    assert sorted([t["key"] async for t in theirs.find({"shared": True})]) == ["quote", "renewal reminder"]
+
+    assert await tenants_script.org_template_remove(raw, "acme", "renewal reminder template") == 2
+    assert [t["key"] async for t in theirs.find({})] == ["quote"] and await mine.count_documents({"shared": True}) == 0
+    for call in (tenants_script.org_template_add(raw, "nosuchorg", "a", "b", "c"),
+                 tenants_script.org_template_add(raw, "acme", "", "b", "c"),
+                 tenants_script.org_template_remove(raw, "acme", "never there")):
+        with pytest.raises(ValueError):
+            await call

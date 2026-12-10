@@ -34,11 +34,15 @@ ALERTS = "alerts"
 WATCHES = "watches"
 TENANTS = "tenants"
 ORGS = "orgs"  # companies: which sign-in domains and Microsoft tenant belong to each
+LESSON_WORDS = "lesson_words"  # an account's own word list for language lessons (empty = the built-in 500)
+LESSON_PROGRESS = "lesson_progress"  # which words each contact has been taught, and when they were last revised
+EMAIL_TEMPLATES = "email_templates"  # reusable email texts with blanks: a person's own, and company ones (shared)
 CONNECT_LINKS = "connect_links"  # one-time "connect your mailbox" links (only a hash of the link is stored)
 
 # Every collection whose rows belong to one client. Bots reach them only through
 # tenants/scoped_db.ScopedDB, which stamps and filters on tenant_id.
-TENANT_SCOPED = [CONTACTS, WA_MESSAGES, EMAIL_INDEX, DRAFTS, AGENT_RUNS, VIP_SENDERS, ADMIN_AUDIT, ALERTS, WATCHES]
+TENANT_SCOPED = [CONTACTS, WA_MESSAGES, EMAIL_INDEX, DRAFTS, AGENT_RUNS, VIP_SENDERS, ADMIN_AUDIT, ALERTS, WATCHES,
+                 LESSON_WORDS, LESSON_PROGRESS, EMAIL_TEMPLATES]
 
 
 def connect(settings: Settings) -> AsyncDatabase:
@@ -156,6 +160,15 @@ async def ensure_indexes(db, retention_days: int = DEFAULT_RETENTION_DAYS,
 
     # watches ("tell me when X replies")
     await db[WATCHES].create_index([("active", ASCENDING), ("expires_at", ASCENDING)], name="active_expiry")
+
+    # language lessons: one row per word of an account's own list; one row per word a contact has been taught
+    await db[LESSON_WORDS].create_index([("tenant_id", ASCENDING), ("n", ASCENDING)], unique=True, name="tenant_n_unique")
+    await db[LESSON_PROGRESS].create_index([("tenant_id", ASCENDING), ("contact_id", ASCENDING), ("n", ASCENDING)],
+                                           unique=True, name="tenant_contact_n_unique")
+
+    # email templates: one per name per account
+    await db[EMAIL_TEMPLATES].create_index([("tenant_id", ASCENDING), ("key", ASCENDING)], unique=True,
+                                           name="tenant_key_unique")
 
     # admin_audit (Phase 3)
     await db[ADMIN_AUDIT].create_index([("created_at", DESCENDING)], name="created")

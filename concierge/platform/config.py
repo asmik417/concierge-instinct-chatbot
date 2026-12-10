@@ -11,7 +11,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -89,6 +89,16 @@ class Settings(BaseSettings):
     internal_domains: str = ""
     # Appended to every reply by code (plain text, "\n" for new lines); empty = nothing appended.
     reply_signature: str = ""
+    # New emails (not replies): the assistant may prepare one for the person to confirm with SEND.
+    # Off unless switched on per account or org (scripts/tenants.py set <slug> new_email_enabled true);
+    # while off the tool is withheld and replies still work.
+    new_email_enabled: bool = False
+    # Email templates (skills/email/templates.py): save, list, use and delete reusable texts in the chat.
+    # Off unless switched on per account or org. ("templates_enabled" is a different thing: WhatsApp templates.)
+    email_templates_enabled: bool = False
+    # Attachments on NEW emails, taken from emails already in the mailbox. Off unless switched on per
+    # account or org; needs new_email_enabled as well.
+    email_attachments_enabled: bool = False
     retention_days: int = 365  # email_index + alerts (metadata only) are auto-deleted after this (TTL indexes)
     # Chat history and reply drafts hold what the bot SAID about emails (summaries, draft text), so they
     # are kept for a shorter time.
@@ -106,6 +116,25 @@ class Settings(BaseSettings):
     # false = the assistant has no watch tools and tells the MD alerts are waiting for WhatsApp billing.
     watches_enabled: bool = False
     alerts_whatsapp: bool = False
+
+    # --- Services (what an account's bot does) ---
+    # Comma-separated: "email" (digest, questions, replies, alerts) and/or "language" (translation and
+    # daily words, skills/language). An account without "email" never reads a mailbox and is never
+    # offered a sign-in. Overridable per account: scripts/tenants.py set <slug> services language
+    services: str = "email"
+    lesson_words_per_day: int = 5  # how many new words one lesson teaches
+
+    @field_validator("services")
+    @classmethod
+    def _known_services(cls, value: str) -> str:
+        names = [s.strip().lower() for s in (value or "").split(",") if s.strip()]
+        unknown = sorted(set(names) - {"email", "language"})
+        if unknown or not names:
+            raise ValueError(f"services must be 'email', 'language' or both, got '{value}'")
+        return ",".join(dict.fromkeys(names))
+
+    def has_service(self, name: str) -> bool:
+        return name in self.services.split(",")
 
     def missing_required(self) -> list[str]:
         """Names of settings that must be set before the bot can run for real."""

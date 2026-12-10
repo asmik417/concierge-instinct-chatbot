@@ -17,8 +17,10 @@ message to the MD and a log line.
 import re
 from datetime import timedelta
 
-from concierge.brain.prompts import ASSISTANT_PROMPT_VERSION, ASSISTANT_SYSTEM, build_assistant_user_message
-from concierge.skills.email.tools import TOOLS, ToolSession, run_tool
+from concierge.brain.prompts import (ASSISTANT_PROMPT_VERSION, ASSISTANT_SYSTEM, ASSISTANT_WITH_LANGUAGE_SYSTEM,
+                                 LANGUAGE_PROMPT_VERSION, LANGUAGE_SYSTEM, build_assistant_user_message)
+from concierge.skills.email.tools import ToolOutcome, ToolSession, run_tool, tools_for
+from concierge.skills.language import tools as language_tools
 from concierge.platform.db import WA_MESSAGES
 from concierge.platform.deps import Deps
 from concierge.platform.logging_setup import log_event
@@ -26,7 +28,6 @@ from concierge.skills.email.refs import email_ref
 from concierge.platform.timeutil import format_local
 from concierge.channels.whatsapp.parser import InboundMessage
 
-WATCH_TOOLS = {"watch_for_email", "list_watches", "cancel_watch"}
 HISTORY_LIMIT = 10
 MAX_ROUNDS = 6
 MAX_TOKENS = 2000
@@ -37,11 +38,28 @@ SORRY = "Sorry, something went wrong on my side. Please try again in a minute."
 SLOW = "That took too long. Please ask again in a minute."
 DECLINED = "I can't help with that one."
 UNAVAILABLE = "Questions aren't available in this setup. Ask me 'what should I read today?' for your digest."
+UNAVAILABLE_LANGUAGE = "The translator isn't available in this setup yet. Please try again later."
+
+
+def plan(settings) -> tuple[str, str, list[dict]]:
+    """(system prompt, its version, tools) for the services this account has. Decided here, in code:
+    an account without the email service gets no email tool at all, so no wording can make the model read mail."""
+    email, language = settings.has_service("email"), settings.has_service("language")
+    tools: list[dict] = []
+    if email:
+        tools += tools_for(settings)  # each optional email feature is its own switch (skills/email/tools.py)
+    if language:
+        tools += language_tools.TOOLS
+    if email and language:
+        return ASSISTANT_WITH_LANGUAGE_SYSTEM, f"{ASSISTANT_PROMPT_VERSION}+{LANGUAGE_PROMPT_VERSION}", tools
+    if language:
+        return LANGUAGE_SYSTEM, LANGUAGE_PROMPT_VERSION, tools
+    return ASSISTANT_SYSTEM, ASSISTANT_PROMPT_VERSION, tools
 
 
 async def answer(deps: Deps, contact: dict, message: InboundMessage) -> None:
     if deps.claude is None:
-        await deps.sender.send_text(contact, UNAVAILABLE)
+        await deps.sender.send_text(contact, UNAVAILABLE if deps.settings.has_service("email") else UNAVAILABLE_LANGUAGE)
         return
 
     history = await load_history(deps, contact, exclude_wamid=message.wamid)
@@ -49,9 +67,8 @@ async def answer(deps: Deps, contact: dict, message: InboundMessage) -> None:
     now_label = format_local(deps.clock(), deps.settings.timezone)
     messages = history + [{"role": "user", "content": build_assistant_user_message(message.text, now_label, quoted)}]
 
-    # Watches need WhatsApp billing/templates; until WATCHES_ENABLED the tools are withheld
-    # and the prompt makes the assistant say alerts are pending.
-    tools = TOOLS if deps.settings.watches_enabled else [t for t in TOOLS if t["name"] not in WATCH_TOOLS]
+    system, prompt_version, tools = plan(deps.settings)
+    allowed = {t["name"] for t in tools}
     session = ToolSession()
     graph_ids: list[str] = []
     sent_full_body = False
@@ -62,12 +79,12 @@ async def answer(deps: Deps, contact: dict, message: InboundMessage) -> None:
         result = await deps.claude.converse(
             purpose="assistant",
             model=deps.settings.claude_model_chat,
-            system=ASSISTANT_SYSTEM,
+            system=system,
             messages=messages,
             tools=tools,
             effort=EFFORT,
             max_tokens=MAX_TOKENS,
-            prompt_version=ASSISTANT_PROMPT_VERSION,
+            prompt_version=prompt_version,
             email_graph_ids=list(dict.fromkeys(graph_ids)),
             sent_full_body=sent_full_body,
         )
@@ -93,7 +110,12 @@ async def answer(deps: Deps, contact: dict, message: InboundMessage) -> None:
         messages.append({"role": "assistant", "content": result.content})
         tool_results, calls_log = [], []
         for block in tool_uses:
-            outcome = await run_tool(deps, contact, session, block.name, block.input)
+            if block.name not in allowed:  # a tool this account was not given: never run it
+                outcome = ToolOutcome(False, f"Unknown tool '{block.name}'.", summary="tool not offered")
+            elif block.name in language_tools.NAMES:
+                outcome = await language_tools.run_tool(deps, contact, block.name, block.input)
+            else:
+                outcome = await run_tool(deps, contact, session, block.name, block.input)
             graph_ids.extend(outcome.graph_ids)
             sent_full_body = sent_full_body or outcome.sent_full_body
             tool_results.append({"type": "tool_result", "tool_use_id": block.id, "content": outcome.content,
@@ -173,8 +195,15 @@ def _loggable_input(value) -> dict:
     """Tool inputs are refs, ranges and search words: safe to store, but cap their size."""
     if not isinstance(value, dict):
         return {"value": str(value)[:200]}
-    if "body" in value:  # draft_reply: the text lives in drafts, not in the call log
+    if "body" in value:  # a draft: the text lives in drafts, not in the call log
         value = {**value, "body": f"({len(str(value['body']))} characters)"}
+    if "subject" in value:
+        value = {**value, "subject": f"({len(str(value['subject']))} characters)"}
+    for key in ("to", "cc"):  # addresses stay in drafts too; the log keeps how many
+        if isinstance(value.get(key), list):
+            value = {**value, key: f"({len(value[key])} addresses)"}
+    if isinstance(value.get("attachments"), list):
+        value = {**value, "attachments": f"({len(value['attachments'])} files)"}
     return {k: (v if isinstance(v, (int, float, bool)) else str(v)[:200]) for k, v in value.items()}
 
 

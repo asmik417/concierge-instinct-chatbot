@@ -17,7 +17,7 @@ async def watch_all_once(bots: BotSource, states: dict) -> int:
     checked = 0
     for bot in await bots.active():
         slug = (bot.tenant or {}).get("slug")
-        if not bot.settings.inbox_watch_enabled or bot.mailbox is None:
+        if not bot.settings.inbox_watch_enabled or bot.mailbox is None or not bot.settings.has_service("email"):
             continue
         set_tenant(slug)
         try:

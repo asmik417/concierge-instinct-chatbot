@@ -17,6 +17,13 @@ People who connect their OWN mailbox with a Microsoft sign-in (tenants/onboardin
     .venv/bin/python scripts/tenants.py org-add <org> "<Company>" --domain acme.com [--domain ...]
                                                  [--ms-tenant <Microsoft tenant id>]
     .venv/bin/python scripts/tenants.py org-list
+    .venv/bin/python scripts/tenants.py org-set <org> <setting> <value>     e.g. new_email_enabled true
+                                                 (for the company: its future invites AND its existing accounts)
+    .venv/bin/python scripts/tenants.py org-template-add <org> "<name>" --subject "<subject>" --file <text file>
+                                                 (a company email template, for everyone in that company;
+                                                  blanks are written {client name}; same name = replace)
+    .venv/bin/python scripts/tenants.py org-template-list <org>
+    .venv/bin/python scripts/tenants.py org-template-remove <org> "<name>"
     .venv/bin/python scripts/tenants.py invite <org> <whatsapp number> <work email> "<Name>"
     .venv/bin/python scripts/tenants.py disconnect <slug>      (deletes that person's stored sign-in)
 
@@ -111,6 +118,59 @@ async def set_value(db, base: Settings, slug: str, key: str, value: str) -> None
     await update_tenant(db, utc_now, slug, changes)
 
 
+async def org_set_value(db, base: Settings, org_slug: str, key: str, value: str) -> int:
+    """One setting for a whole company: stored on the org (new invites start with it) and on each of its
+    accounts. Returns how many accounts were changed."""
+    org = await db[ORGS].find_one({"slug": org_slug})
+    if org is None:
+        raise ValueError(f"no org '{org_slug}'")
+    if key not in OVERRIDABLE:
+        raise ValueError(f"unknown setting '{key}'. Allowed: {', '.join(sorted(OVERRIDABLE))}")
+    parsed = parse_value(value)
+    tenant_settings(base, {"slug": org_slug, "settings": {key: parsed}})  # raises if the value has the wrong type
+    await db[ORGS].update_one({"slug": org_slug}, {"$set": {f"settings.{key}": parsed, "updated_at": utc_now()}})
+    slugs = [t["slug"] async for t in db[TENANTS].find({"org": org_slug})]
+    for slug in slugs:
+        await set_value(db, base, slug, key, value)
+    return len(slugs)
+
+
+async def _sync_org_templates(db, org_slug: str, rows: list[dict]) -> int:
+    await db[ORGS].update_one({"slug": org_slug}, {"$set": {"templates": rows, "updated_at": utc_now()}})
+    org = await db[ORGS].find_one({"slug": org_slug})
+    accounts = await db[TENANTS].find({"org": org_slug}).to_list(None)
+    for tenant in accounts:
+        await onboarding.copy_org_templates(db, tenant, org, utc_now())
+    return len(accounts)
+
+
+async def org_template_add(db, org_slug: str, name: str, subject: str, body: str) -> int:
+    """Add or replace one company template; every account of the company gets it. Returns the number of accounts."""
+    from concierge.skills.email.templates import check_text, template_key
+    org = await db[ORGS].find_one({"slug": org_slug})
+    if org is None:
+        raise ValueError(f"no org '{org_slug}'")
+    name, subject, body, problem = check_text(name, subject, body)
+    if problem:
+        raise ValueError(problem)
+    key = template_key(name)
+    rows = [t for t in org.get("templates") or [] if t["key"] != key]
+    rows.append({"key": key, "name": name, "subject": subject, "body": body})
+    return await _sync_org_templates(db, org_slug, sorted(rows, key=lambda t: t["key"]))
+
+
+async def org_template_remove(db, org_slug: str, name: str) -> int:
+    from concierge.skills.email.templates import template_key
+    org = await db[ORGS].find_one({"slug": org_slug})
+    if org is None:
+        raise ValueError(f"no org '{org_slug}'")
+    key = template_key(name)
+    rows = [t for t in org.get("templates") or [] if t["key"] != key]
+    if len(rows) == len(org.get("templates") or []):
+        raise ValueError(f"org '{org_slug}' has no template '{name}'")
+    return await _sync_org_templates(db, org_slug, rows)
+
+
 async def unset_value(db, slug: str, key: str) -> None:
     tenant = await db[TENANTS].find_one({"slug": slug})
     if tenant is None:
@@ -145,6 +205,20 @@ async def main(argv: list[str]) -> int:
             domains = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--domain"]
             org = await onboarding.create_org(db, utc_now, argv[1], argv[2], domains, _option(argv, "--ms-tenant") or "")
             print(f"added org {org['slug']}: sign-ins accepted from {', '.join(org['domains'])}")
+        elif argv[:1] == ["org-set"] and len(argv) == 4:
+            changed = await org_set_value(db, base, argv[1], argv[2], argv[3])
+            print(f"ok: org {argv[1]} and {changed} account(s)")
+        elif argv[:1] == ["org-template-add"] and len(argv) >= 3 and _option(argv, "--subject") and _option(argv, "--file"):
+            body = Path(_option(argv, "--file")).read_text(encoding="utf-8")
+            n = await org_template_add(db, argv[1], argv[2], _option(argv, "--subject"), body)
+            print(f"ok: template '{argv[2]}' for org {argv[1]} and {n} account(s)")
+        elif argv[:1] == ["org-template-remove"] and len(argv) == 3:
+            print(f"ok: removed for org {argv[1]} and {await org_template_remove(db, argv[1], argv[2])} account(s)")
+        elif argv[:1] == ["org-template-list"] and len(argv) == 2:
+            org = await db[ORGS].find_one({"slug": argv[1]}) or {}
+            for t in org.get("templates") or []:
+                print(f"{t['name']:30} subject: {t['subject']}")
+            print(f"{len(org.get('templates') or [])} company template(s)")
         elif argv[:1] == ["org-list"]:
             async for o in db[ORGS].find({}).sort("created_at", 1):
                 print(f"{'ACTIVE  ' if o.get('active') else 'disabled'}  {o['slug']:16} {o.get('name', '')}   "

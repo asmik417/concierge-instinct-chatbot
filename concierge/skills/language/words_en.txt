@@ -1,0 +1,515 @@
+# Greetings and politeness
+hello
+good morning
+good afternoon
+good evening
+good night
+goodbye
+see you later
+thank you
+thank you very much
+you're welcome
+please
+sorry
+excuse me
+yes
+no
+okay
+welcome
+how are you
+I am fine
+nice to meet you
+my name is
+what is your name
+sir
+madam
+friend
+# People and family
+I
+you
+he
+she
+we
+they
+this
+that
+person
+people
+man
+woman
+child
+family
+father
+mother
+husband
+wife
+son
+daughter
+brother
+sister
+boss
+employee
+colleague
+customer
+guest
+driver
+owner
+partner
+# Numbers
+zero
+one
+two
+three
+four
+five
+six
+seven
+eight
+nine
+ten
+eleven
+twelve
+twenty
+thirty
+fifty
+hundred
+thousand
+ten thousand
+hundred thousand
+million
+billion
+half
+first
+second
+last
+how many
+how much
+many
+few
+# Time
+today
+tomorrow
+yesterday
+now
+later
+soon
+morning
+noon
+afternoon
+evening
+night
+day
+week
+month
+year
+hour
+minute
+Monday
+Tuesday
+Wednesday
+Thursday
+Friday
+Saturday
+Sunday
+what time
+early
+late
+always
+sometimes
+never
+already
+not yet
+before
+after
+next week
+# Questions and small words
+what
+who
+where
+when
+why
+how
+which
+and
+or
+but
+because
+if
+with
+without
+for
+from
+to
+in
+at
+on
+here
+there
+very
+also
+only
+maybe
+of course
+not
+there is
+there is not
+# Common verbs
+to want
+to need
+to have
+to go
+to come
+to arrive
+to leave
+to return
+to eat
+to drink
+to sleep
+to wake up
+to see
+to hear
+to speak
+to say
+to ask
+to answer
+to know
+to understand
+to think
+to like
+to help
+to wait
+to give
+to take
+to bring
+to send
+to receive
+to buy
+to sell
+to pay
+to work
+to make
+to use
+to open
+to close
+to start
+to finish
+to stop
+to try
+to call
+to meet
+to read
+to write
+to sign
+to check
+to look for
+to find
+to remember
+to forget
+to agree
+to refuse
+to choose
+to change
+# Describing things
+good
+bad
+big
+small
+long
+short
+new
+old
+cheap
+expensive
+fast
+slow
+hot
+cold
+easy
+difficult
+right
+wrong
+important
+ready
+busy
+free
+full
+empty
+clean
+dirty
+safe
+dangerous
+near
+far
+same
+different
+enough
+more
+less
+all
+beautiful
+tired
+hungry
+thirsty
+sick
+healthy
+happy
+sure
+# Travel and directions
+airport
+plane
+ticket
+passport
+visa
+luggage
+hotel
+room
+key
+taxi
+car
+bus
+train
+ship
+port
+road
+street
+address
+map
+left
+right side
+straight ahead
+turn
+stop here
+entrance
+exit
+north
+south
+east
+west
+city
+village
+island
+country
+office
+bank
+hospital
+pharmacy
+police
+toilet
+how far
+traffic jam
+# Food and drink
+water
+tea
+coffee
+milk
+juice
+rice
+noodles
+bread
+chicken
+fish
+beef
+egg
+vegetable
+fruit
+salt
+sugar
+spicy
+not spicy
+sweet
+delicious
+breakfast
+lunch
+dinner
+restaurant
+menu
+the bill
+vegetarian
+no meat
+without ice
+halal
+# Money and shopping
+money
+price
+cash
+credit card
+bank transfer
+receipt
+discount
+tax
+change (money)
+free of charge
+shop
+market
+to bargain
+too expensive
+currency
+exchange rate
+deposit
+salary
+cost
+total
+# Business and meetings
+company
+business
+meeting
+appointment
+schedule
+agreement
+contract
+signature
+document
+letter
+email
+report
+proposal
+offer
+order
+invoice
+payment
+deadline
+project
+plan
+budget
+profit
+loss
+investment
+investor
+loan
+interest
+share
+director
+manager
+staff
+government
+permit
+licence
+regulation
+law
+lawyer
+accountant
+audit
+supplier
+buyer
+quality
+quantity
+delivery
+shipment
+export
+import
+stock
+sample
+negotiation
+decision
+problem
+solution
+question
+answer
+opinion
+urgent
+confidential
+approved
+rejected
+delayed
+on time
+in progress
+completed
+# Mining and industry
+mine
+coal
+nickel
+gold
+ore
+mineral
+site
+land
+factory
+machine
+equipment
+truck
+fuel
+electricity
+power plant
+worker
+engineer
+safety
+helmet
+accident
+production
+capacity
+ton
+warehouse
+environment
+# Phone and communication
+phone
+phone number
+message
+to reply
+internet
+signal
+password
+to speak slowly
+to repeat
+to translate
+language
+word
+meaning
+I do not understand
+do you speak English
+# Everyday things and places
+house
+home
+door
+window
+table
+chair
+bed
+clothes
+shoes
+bag
+book
+pen
+paper
+weather
+rain
+sun
+sea
+river
+mountain
+beach
+school
+mosque
+temple
+church
+# Useful phrases
+where is the toilet
+how much is this
+I would like to order
+can you help me
+I am from India
+I am here for work
+please wait a moment
+no problem
+let us start
+see you tomorrow
+I agree
+I do not agree
+please send it by email
+when will it be ready
+what is the price per ton
+please give me a discount
+I need a receipt
+call me later
+I am lost
+I need a doctor
+be careful
+congratulations
+have a safe trip
+enjoy your meal
+cheers
+good luck
+long time no see
+one moment please
+it is up to you
+thank you for your time
+see you again

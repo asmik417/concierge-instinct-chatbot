@@ -36,6 +36,23 @@ HELP_TEXT = (
     "• lock (stops me at once, e.g. before lending your phone)"
 )
 
+HELP_NEW_EMAIL = "• write to rahul@example.com that the meeting is moved to Friday (a new email; same SEND rule)"
+
+HELP_ATTACHMENTS = "• send the PDF from the insurer's mail to client@example.com (attaches a file from an email you received)"
+HELP_TEMPLATES = "• save this as template renewal reminder / send the renewal reminder to client@example.com / my templates"
+
+HELP_LANGUAGE = (
+    "Hello sir 👋 I am your Bahasa translator and teacher.\n\n"
+    "🔒 This number does translation only. Email and the concierge are switched off here and I do not read any "
+    "mailbox. Those will come later on your separate business email, as you asked. "
+    "What you type here is used only to translate and teach.\n\n"
+    "Try:\n"
+    "• how do I say: where is the meeting tomorrow\n"
+    "• paste any Bahasa text to get the English\n"
+    "• lesson (today's 5 new words)\n"
+    "• quiz (test yourself)"
+)
+
 DIGEST_PHRASES = re.compile(
     r"^(?:please\s+|pls\s+)?(?:"
     r"what should i read(?: today| now)?"
@@ -48,7 +65,8 @@ DIGEST_PHRASES = re.compile(
 )
 QUESTION_WORDS = re.compile(
     r"\b(?:explain|summari[sz]e|summary of|what did|what does|what do|what is|what are|who|why|how|which|"
-    r"mean|said|says|about|tell me|find|search|open|show me the|reply|draft|respond|translate|watch|alert|notify|let me know|when)\b"
+    r"mean|said|says|about|tell me|find|search|open|show me the|reply|draft|respond|write|compose|attach|templates?|save|translate|watch|alert|notify|let me know|when|"
+    r"lesson|words?|quiz|bahasa|indonesian?|teach|learn|say|meaning)\b"
 )
 
 
@@ -71,7 +89,7 @@ async def handle_inbound(deps: Deps, contact: dict, message: InboundMessage, req
         # He just wrote, so his 24h window is open: first show any alerts that were held while it was closed.
         from concierge.skills.email.alerts import deliver_held
 
-        if deps.mailbox is not None:  # never to a locked or unconnected account
+        if deps.mailbox is not None and deps.settings.has_service("email"):  # never to a locked or unconnected account
             await deliver_held(deps, contact)
         await _route(deps, contact, message)
     except Exception:
@@ -89,6 +107,19 @@ async def _route(deps: Deps, contact: dict, message: InboundMessage) -> None:
 
     if lowered == "ping":
         await deps.sender.send_text(contact, "pong")
+        return
+
+    email_on = deps.settings.has_service("email")
+    if not email_on:
+        # A language-only account: no mailbox is read, no sign-in is offered, and the email commands
+        # (lock, disconnect, SEND, the digest) do not exist. Everything goes to the language assistant.
+        if lowered in {"help", "hi", "hello", "?"}:
+            await deps.sender.send_text(contact, HELP_LANGUAGE)
+            return
+        from concierge.brain.assistant import answer
+
+        log_event("assistant_requested", quoted=bool(message.context_wamid), chars=len(text), service="language")
+        await answer(deps, contact, message)
         return
 
     if lowered in {"lock", "lock assistant"} and deps.platform is not None and not (deps.tenant or {}).get("locked"):
@@ -122,7 +153,12 @@ async def _route(deps: Deps, contact: dict, message: InboundMessage) -> None:
         return
 
     if lowered in {"help", "hi", "hello", "?"}:
-        await deps.sender.send_text(contact, HELP_TEXT)
+        st = deps.settings
+        extra = [HELP_NEW_EMAIL] if st.new_email_enabled else []
+        extra += [HELP_ATTACHMENTS] if st.new_email_enabled and st.email_attachments_enabled else []
+        extra += [HELP_TEMPLATES] if st.email_templates_enabled else []
+        await deps.sender.send_text(contact, "\n".join([HELP_TEXT] + extra)
+                                    + ("\n\n" + HELP_LANGUAGE if st.has_service("language") else ""))
         return
 
     # Phase 3a: the MD's confirmation of a reply draft. Matched in code, so only his own

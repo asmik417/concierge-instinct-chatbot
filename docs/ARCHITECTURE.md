@@ -36,6 +36,7 @@ concierge/
                      account may be on which number), onboarding.py (invite, link, sign-in), people.py (allowlist)
   brain/             assistant.py (tool loop), classifier.py, prompts.py, claude.py, pricing.py
   skills/email/      digest, alerts, watches, drafts, vip, refs, time_range, urgency, tools.py
+  skills/language/   lessons.py (which words, progress), tools.py, words_en.txt (the built-in 500 words)
   connectors/mail/   outlook.py (Graph), outlook_auth.py (app access), outlook_login.py (a person's sign-in)
   channels/whatsapp/ parser.py, client.py, sender.py (the only send path)
   platform/          config.py, db.py, deps.py, crypto.py, logging_setup.py, timeutil.py
@@ -60,7 +61,7 @@ Where new things go: a new mailbox provider is a file in `connectors/mail/` plus
 `registry.build_mailbox`; a new capability is a folder in `skills/`; a new chat app is a folder in
 `channels/`; something for one org only goes in `custom/<org>/`.
 
-## 3. Data: one database, twelve collections
+## 3. Data: one database, fifteen collections
 
 Platform level (reached only by `tenants/`, `main.py` and the three orchestrator files `connect.py`,
 `internal.py`, `health.py`):
@@ -83,10 +84,13 @@ Account level. Every row carries `tenant_id`; bots reach these only through `Sco
 | `wa_messages` | wamid, direction, phone_number_id, wa_from / wa_to, contact_id, allowed, kind, text, context_wamid, cta, buttons, email_graph_id, request_id, status, status_history[], meta_timestamp, created_at, updated_at | wamid | 90 days |
 | `email_index` | graph_id, ref, internet_message_id, conversation_id, folder, from_name, from_address, md_in_to, subject, received_at, web_link, has_attachments, graph_importance, category, category_source, ai_category, reason, urgent, deadline, agent_run_id, prompt_version, classified_at, shown_to_md_at, created_at, updated_at | tenant + graph_id | 1 year |
 | `agent_runs` | request_id, purpose, model, effort, prompt_version, email_graph_ids[], sent_full_body, tool_calls[], stop_reason, usage{}, cost_usd, status, error, started_at, duration_ms, created_at | | forever |
-| `drafts` | status, kind, requested_by, request_id, in_reply_to_graph_id, to[], cc[], external_recipients[], subject, body, history[], confirm_wamid, confirmed_at, sent_at, error, expires_at, created_at, updated_at | | 90 days |
+| `drafts` | status, kind (reply / reply_all / new), requested_by, request_id, in_reply_to_graph_id, to[], cc[], external_recipients[], subject, body, attachments[] (which file on which email; never the content), history[], confirm_wamid, confirmed_at, sent_at, error, expires_at, created_at, updated_at | | 90 days |
 | `alerts` | kind (urgent / watch), graph_id, ref, from_name, from_address, subject, received_at, web_link, category, vip, reason, deadline, watch_id, watch_note, contact_id, delivery, wa_status, sent_at, created_at | tenant + graph_id | 1 year |
 | `watches` | contact_id, sender_words[], conversation_id, thread_subject, note, active, expires_at, fired_at, fired_graph_id, cancelled_at, created_at | | forever |
 | `vip_senders` | match (email / domain), value, label, active, added_by, created_at, updated_at | tenant + match + value | forever |
+| `lesson_words` | n, english, translation, theme, created_at (only if the account has its own list; otherwise the built-in file is used) | tenant + n | forever |
+| `lesson_progress` | contact_id, n, english, taught_at, taught_on (local date), revised_at | tenant + contact + n | forever |
+| `email_templates` | key, name, subject, body, shared (true = the company's, read-only in chat), created_by, created_at, updated_at | tenant + key | forever |
 | `admin_audit` | unused | | |
 
 Not stored anywhere: email bodies, email previews, passwords, Microsoft sign-in codes, the text of
@@ -113,6 +117,10 @@ and the bridge from the front-desk bot cannot reach the MD's account.*
 5. Every collection is declared account-level or platform-level in `platform/db.py`.
 6. An account's settings can override only the listed behaviour settings, never a secret or a limit.
 
+*An account without the `email` service gets no email tool, no email command and no mailbox check: the
+router, the assistant's tool list and the inbox watcher each test the service in code. The model is told
+email is off, but nothing depends on it obeying.*
+
 **Mailboxes**
 
 *A locked account reads no mail and shows nothing; a person's own sign-in is deleted on lock.*
@@ -125,6 +133,13 @@ and the bridge from the front-desk bot cannot reach the MD's account.*
     account. Without that key no link is offered.
 11. The model cannot send email. It can only prepare a draft; the send happens when the person's own
     message is SEND, matched in code. Recipients are computed in code from the original email.
+    For a new email (not a reply) the model names the addresses, and code accepts an address only if
+    it is in the person's own chat messages of the last 24 hours, or it is the sender of a
+    non-promotional, non-suspicious email in that mailbox's index whom the person named in those
+    messages; anything else is refused. Outside-company recipients are flagged and get no Send button.
+    A template is text only: it never holds recipients, and a draft that still has an unfilled blank
+    is refused. An attachment is always a file already on an email in that mailbox; the preview names
+    the file and the email it comes from, and the content is fetched at SEND and never stored.
 
 **The model**
 

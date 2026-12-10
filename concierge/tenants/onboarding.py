@@ -46,7 +46,7 @@ from datetime import timedelta
 from pymongo import ReturnDocument
 
 from concierge.platform.crypto import VaultError
-from concierge.platform.db import CONNECT_LINKS, CONTACTS, ORGS, TENANTS
+from concierge.platform.db import CONNECT_LINKS, CONTACTS, EMAIL_TEMPLATES, ORGS, TENANTS
 from concierge.platform.logging_setup import log_event
 from concierge.tenants.numbers import NumberRuleError, check_placement, employee_number
 from concierge.tenants.scoped_db import ScopedDB
@@ -140,8 +140,27 @@ async def invite(platform, org_slug: str, wa_number: str, email: str, name: str)
     await ScopedDB(db, tenant["_id"])[CONTACTS].insert_one({
         "name": name.strip() or email, "roles": ["md"], "wa_id": wa_id, "active": True,
         "last_inbound_at": None, "last_digest_until": None, "created_at": now, "updated_at": now})
+    await copy_org_templates(db, tenant, org, now)
     log_event("account_invited", account=slug, org=org["slug"])
     return tenant
+
+
+async def copy_org_templates(db, tenant: dict, org: dict, now) -> int:
+    """Give one account its company's email templates (orgs.templates), marked shared so the chat cannot
+    change them. Rows the account already has under the same key are replaced only if they are shared ones."""
+    scoped = ScopedDB(db, tenant["_id"])[EMAIL_TEMPLATES]
+    keys = [t["key"] for t in org.get("templates") or []]
+    await scoped.delete_many({"shared": True, "key": {"$nin": keys}})  # a template the company removed
+    done = 0
+    for t in org.get("templates") or []:
+        mine = await scoped.find_one({"key": t["key"]})
+        if mine and not mine.get("shared"):
+            continue  # the person's own template of that name stays theirs
+        await scoped.update_one({"key": t["key"]},
+                                {"$set": {"name": t["name"], "subject": t["subject"], "body": t["body"], "shared": True,
+                                          "updated_at": now}, "$setOnInsert": {"created_at": now}}, upsert=True)
+        done += 1
+    return done
 
 
 async def org_for_email(db, email: str) -> dict | None:
